@@ -334,6 +334,13 @@ export const REPLAY_COMPATIBILITY_DIGESTS: Readonly<Record<string, Readonly<Reco
     'engine=26,great_olm=3': '9be65ce2',
     'engine=27,great_olm=3': '9be65ce2',
     'engine=28,great_olm=3': '9be65ce2',
+    // The Acid phase: the hashed encounter state gains `element`, `acidPools` and `acidDripTicks`
+    // (this scenario pins `olmElement: 'acid'`, so nothing is drawn); it ends before any acid attack.
+    'engine=28,great_olm=4': '239034d7',
+  },
+  'great_olm/acid-spray-and-drip': {
+    // Acid Spray (31) and Acid Drip (55) with their pools, judged on the start-of-tick tile.
+    'engine=28,great_olm=4': '8c8dceed',
   },
   'leviathan/volley-and-debris': {
     // Restarted at 1 for the encounter's first release on main, where no earlier pair was ever published:
