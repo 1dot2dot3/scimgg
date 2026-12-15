@@ -423,6 +423,9 @@ export const REPLAY_COMPATIBILITY_DIGESTS: Readonly<Record<string, Readonly<Reco
     'engine=30,great_olm=4': '239034d7',
     'engine=31,great_olm=4': '239034d7',
     'engine=32,great_olm=4': '239034d7',
+    // The Flame phase: the snapshot gains flameWalls and burnTicksRemaining; this opening has no Flame
+    // attack (Flame Wall, Douse and Deep Burn are `flame-wall-and-douse`'s).
+    'engine=32,great_olm=5': '43db74b0',
   },
   'great_olm/acid-spray-and-drip': {
     // Acid Spray (31) and Acid Drip (55) with their pools, judged on the start-of-tick tile.
@@ -431,6 +434,13 @@ export const REPLAY_COMPATIBILITY_DIGESTS: Readonly<Record<string, Readonly<Reco
     'engine=30,great_olm=4': '8c8dceed',
     'engine=31,great_olm=4': '8c8dceed',
     'engine=32,great_olm=4': '8c8dceed',
+    // The same fight; the snapshot gains the Flame phase's flameWalls and burnTicksRemaining.
+    'engine=32,great_olm=5': '224eca1c',
+  },
+  'great_olm/flame-wall-and-douse': {
+    // A Flame Wall (cast 31) with a Fire doused (36) by a watering can to walk out through its tile, then a
+    // Deep Burn (57).
+    'engine=32,great_olm=5': 'd7cd3184',
   },
   'leviathan/volley-and-debris': {
     // Restarted at 1 for the encounter's first release on main, where no earlier pair was ever published:

@@ -13,7 +13,7 @@ import type { TileEdge, TileEdgeRef } from '../../types/lineMarkers';
 import type { NpcHighlightMode } from '../../types/npcHighlight';
 import type { Coordinate } from '../../types/simulation';
 import { log } from '../../util/Logger';
-import { isNpcClickAction, type NpcClickAction } from '../npcInteraction';
+import { isNpcClickAction, type NpcClickAction, npcNameAndColor } from '../npcInteraction';
 import type { ContextMenuContent, ContextMenuEntry } from './contextMenuTypes';
 
 const TARGET_COLORS = {
@@ -673,12 +673,6 @@ function buildNpcEntriesForRay(
   return [];
 }
 
-function npcMenuName(name: string, defaultColor: string): { name: string; color: string } {
-  const tagged = /^<col=([0-9a-f]{6})>([^<>]+)<\/col>$/i.exec(name);
-  if (tagged?.[1] && tagged[2] !== undefined) return { name: tagged[2], color: `#${tagged[1]}` };
-  return { name, color: defaultColor };
-}
-
 function buildNpcContextEntries(
   npcType: NpcType,
   targetColor: string,
@@ -689,7 +683,7 @@ function buildNpcContextEntries(
   isAttackTarget = false,
 ): ContextMenuEntry[] {
   const entries: ContextMenuEntry[] = [];
-  const { name, color } = npcMenuName(npcType.name || 'NPC', targetColor);
+  const { name, color } = npcNameAndColor(npcType.name || 'NPC', targetColor);
   const levelSuffix = npcType.combatLevel > 0 ? `  (level-${npcType.combatLevel})` : '';
   const target = `${isAttackTarget ? '*' : ''}${name}${levelSuffix}`;
 
@@ -720,7 +714,7 @@ function buildNpcHighlightEntry(
 ): ContextMenuEntry | null {
   if (!npcHighlightContext?.shiftKey) return null;
 
-  const { name, color } = npcMenuName(npcType.name || 'NPC', targetColor);
+  const { name, color } = npcNameAndColor(npcType.name || 'NPC', targetColor);
   const levelSuffix = npcType.combatLevel > 0 ? `  (level-${npcType.combatLevel})` : '';
   const target = name + levelSuffix;
 

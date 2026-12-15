@@ -51,6 +51,8 @@ const CLIENT_TICKS_PER_GAME_TICK = GAME_TICK_MS / CLIENT_TICK_MS;
 /** Sub-model 0 of LOC 29881 is Olm's animated head (sub-model 1 is the static cave wall). */
 const OLM_BODY_SUBMODEL_INDEX = 0;
 const FLOOR_STYLE: SpotAnimStyle = { depthBias: FLOOR_EFFECT_DEPTH_BIAS };
+/** Deep Burn's flame on the player, which would sit hidden inside the torso (`SpotAnimStyle.drawOverActor`). */
+const OVER_WEARER_STYLE: SpotAnimStyle = { drawOverActor: true };
 /** The head's autos (and a missed one's splash), which still land after its death. */
 const OLM_AUTO_SPOT_ANIM_IDS: ReadonlySet<number> = new Set([
   OLM_SPOTANIMS.magicAuto,
@@ -124,6 +126,7 @@ const OVERLAY_COLORS = {
   lightning: overlayColor('#FACC15', 0.36),
   portal: overlayColor('#C084FC', 0.34),
   siphon: overlayColor('#2DD4BF', 0.34),
+  flame: overlayColor('#EF4444', 0.24),
   fov: overlayColor('#38BDF8', 0.11),
 };
 const FOV_BORDER = {
@@ -134,8 +137,9 @@ const FOV_BORDER = {
 
 /**
  * Great Olm's scene compositor: combines animated wall-pocket LOCs (via `OlmSceneObjectController`),
- * invisible 5×5 clickbox NPCs (`7553`/`7554`/`7555`), shared one-shot cues (`encounter_visual`, which
- * carry every hazard graphic as the game re-sends it), 2D hazard tiles, and the Head FOV overlay.
+ * invisible 5×5 clickbox NPCs (`7553`/`7554`/`7555`), Fire Wall NPCs (`7558`), shared one-shot cues
+ * (`encounter_visual`, which carry every hazard graphic as the game re-sends it), 2D hazard tiles,
+ * and the Head FOV overlay.
  */
 export class OlmSceneCompositor extends SceneCompositor {
   private currentOlmState: GreatOlmPublicState | null = null;
@@ -186,7 +190,8 @@ export class OlmSceneCompositor extends SceneCompositor {
   }
 
   protected override encounterGraphicStyle(cue: EncounterGraphicCue): SpotAnimStyle | undefined {
-    return cue.target.kind === 'tile' ? FLOOR_STYLE : undefined;
+    if (cue.target.kind === 'tile') return FLOOR_STYLE;
+    return cue.target.kind === 'attached' && cue.spotAnimId === OLM_SPOTANIMS.burnSpot ? OVER_WEARER_STYLE : undefined;
   }
 
   protected override getNpcHitTestEntries(): Array<{ actorId: string; hitTestData: NpcHitTestData }> {
@@ -361,8 +366,20 @@ export class OlmSceneCompositor extends SceneCompositor {
 
     if (is2D) {
       const toCoord = (p: { readonly x: number; readonly y: number }): Coordinate => [p.x, p.y];
+      // Every arena tile on the corridor row scorches at expiry, the active Shadow alcove included.
+      const flameCorridorTiles: Coordinate[] = [];
+      const flameWalls = state.flameWalls ?? [];
+      const arenaTiles = flameWalls.length > 0 ? buildOlmArenaConfig(state.side).walkableTiles : null;
+      for (const fw of flameWalls) {
+        for (let x = OLM_WEST_ALCOVE[0]; x <= OLM_EAST_ALCOVE[0]; x++) {
+          if (arenaTiles?.has(`${x},${fw.corridorY}`)) flameCorridorTiles.push([x, fw.corridorY]);
+        }
+      }
+      // Painted in this order (2D draws same-z commands in queue order): the Flame corridor's wide tint
+      // under the smaller hazards, so it never hides a burst, bolt, portal or crystal on its row.
       const hazardLayers = [
         [(state.acidPools ?? []).map(toCoord), OVERLAY_COLORS.acid, 'olm-acid', 0.006],
+        [flameCorridorTiles, OVERLAY_COLORS.flame, 'olm-flame', 0.007],
         [state.crystalBursts.map(toCoord), OVERLAY_COLORS.crystal, 'olm-cburst', 0.008],
         [state.lightningBolts.map(toCoord), OVERLAY_COLORS.lightning, 'olm-lightning', 0.01],
         [state.portals.map(toCoord), OVERLAY_COLORS.portal, 'olm-portal', 0.011],

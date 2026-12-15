@@ -14,7 +14,7 @@ import type { ReplayFrame } from '../../core/ReplayRecorder';
 import type { EngineAction, SimulationEngine } from '../../core/SimulationEngine';
 import { BOOK_OF_THE_DEAD_ITEM_ID } from '../../core/thralls/thrallData';
 import { WorldState } from '../../core/WorldState';
-import { ARDER_MUSCA_POISON_ITEM_ID } from '../../data/itemIds';
+import { ARDER_MUSCA_POISON_ITEM_ID, WATERING_CAN_DOSE_ITEM_IDS, WATERING_CAN_EMPTY_ITEM_ID } from '../../data/itemIds';
 import { RUNE } from '../../data/spellRunes';
 import { DUKE_NPC_ID, WARDEN_ID } from '../../npcs/duke/duke';
 import { LEVIATHAN_ID } from '../../npcs/leviathan/leviathan';
@@ -38,6 +38,7 @@ import { GRAARDOR_ACTOR_ID } from '../bandos/BandosEncounter';
 import { BANDOS_ALTAR_KEY, BANDOS_DOOR_KEY, BANDOS_PLAYER_START } from '../bandos/constants';
 import { BANDOS_APPEARANCE_KEY } from '../bandos/controls';
 import { baseEncounterKind, ENCOUNTER_CATALOG, encounterReplayVersion, REGISTERED_CATALOG_KINDS } from '../catalog';
+import { OLM_FIRE_DOUSED_EVENT } from '../greatOlm/constants';
 import { LEVIATHAN_STUN_TICKS } from '../leviathan/constants';
 import { LEVIATHAN_START_PHASE_KEY } from '../leviathan/controls';
 import { PATHFINDER_NPC_ID } from '../leviathan/pathfinder';
@@ -1131,7 +1132,7 @@ const SCENARIOS: readonly Scenario[] = [
     // Attacks Left Claw from Thumb, crosses to LHS to turn Olm's head, eats, and moves to Pinky.
     id: 'great_olm/opening-and-turn',
     kind: 'great_olm',
-    mechanics: { olmSide: 'east', olmStartPhase: '1', olmElement: 'acid', olmAttacks: true, olmSpecials: true },
+    mechanics: { olmSide: 'east', olmStartPhase: '1', olmElement: 'flame', olmAttacks: true, olmSpecials: true },
     seeds: { encounterSeed: 0x0110 },
     combatSeed: 0x0111,
     startPosition: [37, 41],
@@ -1190,6 +1191,45 @@ const SCENARIOS: readonly Scenario[] = [
         'an Acid Spray landed',
       ).toBe(true);
       expect(taken(run).some((hit) => hit.source === 'OlmAcidPool')).toBe(true);
+    },
+  },
+  {
+    // Douses a Fire of the tick-31 Flame Wall with a watering can to walk out through its tile before the
+    // scorch, then takes the tick-57 Deep Burn's first pulses.
+    id: 'great_olm/flame-wall-and-douse',
+    kind: 'great_olm',
+    mechanics: {
+      infiniteHealth: true,
+      olmSide: 'east',
+      olmStartPhase: '1',
+      olmElement: 'flame',
+      olmAttacks: true,
+      olmSpecials: true,
+    },
+    seeds: { encounterSeed: 0x0132 },
+    combatSeed: 0x0133,
+    startPosition: [33, 44],
+    equipment: { weapon: DRAGON_HUNTER_LANCE },
+    // Watering can(1): the douse leaves the empty can.
+    inventory: [WATERING_CAN_DOSE_ITEM_IDS[0]],
+    ticks: 70,
+    script: {
+      1: { actions: [protect(PrayerType.ProtectMagic)] },
+      36: { actions: [{ type: 'npcInteraction', targetId: 'olm-fire-11' }] },
+      38: { walk: [34, 42] },
+    },
+    verify(run) {
+      expect(
+        run.events.some((events) => events.some((event) => event.type === OLM_FIRE_DOUSED_EVENT)),
+        'a Fire doused',
+      ).toBe(true);
+      expect(last(run).inventory[0], 'the can used up').toEqual({ id: WATERING_CAN_EMPTY_ITEM_ID });
+      expect(
+        run.states.map((state) => state.playerPosition.join(',')),
+        'out through the doused tile',
+      ).toContain('34,42');
+      expect(taken(run).some((hit) => hit.source === 'OlmFlameWall')).toBe(false);
+      expect(taken(run).filter((hit) => hit.source === 'OlmDeepBurn').length).toBeGreaterThanOrEqual(2);
     },
   },
   {

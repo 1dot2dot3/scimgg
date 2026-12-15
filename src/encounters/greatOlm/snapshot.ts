@@ -71,6 +71,11 @@ export interface OlmLifeSiphonSnapshot {
   readonly ticksRemaining: number;
 }
 
+/** A Flame Wall from its cast to its expiry: its walls stand on `corridorY ± 1`. */
+export interface OlmFlameWallSnapshot {
+  readonly corridorY: number;
+}
+
 /**
  * Plain, `structuredClone`-safe snapshot published by {@link GreatOlmEncounter} every tick.
  */
@@ -96,6 +101,10 @@ export interface GreatOlmPublicState {
   readonly portals: readonly OlmPortalSnapshot[];
   readonly fallingCrystals: readonly OlmFallingCrystalSnapshot[];
   readonly lifeSiphons: readonly OlmLifeSiphonSnapshot[];
+  /** Absent in older recordings. */
+  readonly flameWalls?: readonly OlmFlameWallSnapshot[];
+  /** Ticks left of a Deep Burn on the player (0 without one). Absent in older recordings. */
+  readonly burnTicksRemaining?: number;
   /**
    * Ticks left of the Acid Drip on the player, adding pools under them (0 without one). Absent in older
    * recordings.

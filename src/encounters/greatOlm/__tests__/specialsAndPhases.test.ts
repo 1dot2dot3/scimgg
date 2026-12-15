@@ -9,12 +9,12 @@ import { createOlmLeftClawActor, OLM_CLENCHED_CLAW_ATTACK_MESSAGE } from '../../
 import {
   OLM_ANCIENT_CHEST_LOC_ID,
   OLM_CHEST_CRYSTAL_LOC_ID,
-  OLM_CRYSTAL_BURST_SHOVE_SEQ,
   OLM_EXIT_CRYSTAL_LOC_ID,
   OLM_HEAD_ACTIVE_LOC_ID,
   OLM_HEAD_ACTOR_ID,
   OLM_HEAD_EMPTY_LOC_ID,
   OLM_HEAD_HIDDEN_LOC_ID,
+  OLM_KNOCKBACK_SEQ,
   OLM_LEFT_CLAW_ACTIVE_LOC_ID,
   OLM_LEFT_CLAW_ACTOR_ID,
   OLM_LEFT_CLAW_EMPTY_LOC_ID,
@@ -42,6 +42,7 @@ import {
   OLM_PORTAL_WARP_EVENT,
   OLM_TRANSITION_WAVE_EVENT,
   OLM_WALL_LOC_PLACEMENTS,
+  type OlmElementState,
   type OlmSide,
 } from '../constants';
 import { buildGreatOlmControls } from '../controls';
@@ -51,10 +52,11 @@ import { OLM_BURST_SHOVE_ATTACKS } from './fixtures/olmBurstShoveCapture';
 import {
   type ChatLine,
   chatLinesOf,
-  createOlmTestEngine,
+  createOlmHazardEngine,
   createOlmTestObjTypeLoader,
   graphicsOf,
   headAttackedThisTick,
+  LANCE_GEAR,
   olmState,
   projectilesOf,
   restoreArenaGlobalsAfterEach,
@@ -63,30 +65,19 @@ import {
 
 restoreArenaGlobalsAfterEach();
 
-function makeEngine(mechanics: Partial<MechanicsConfig> = {}, startPos: Coordinate = [37, 41], seed = 4242) {
-  return createOlmTestEngine(
-    startPos,
-    {
-      infiniteHealth: true,
-      infiniteStamina: true,
-      olmAttacks: false,
-      olmSpecials: true,
-      olmSide: 'east',
-      olmStartPhase: '1',
-      ...mechanics,
-    },
-    seed,
-  );
-}
+const makeEngine = createOlmHazardEngine;
 
 const HEAD_PHASE_STAND_MESSAGE = 'The Great Olm is giving its all. This is its final stand.';
-/** "The Great Olm rises with the power of acid.", the element's name sent in green. */
-const ACID_RISE_LINE = [
-  { text: 'The Great Olm rises with the power of ' },
-  { text: 'acid', color: '#00ff00' },
-  { text: '.' },
-];
-const LANCE_GEAR = { weapon: 22978, shield: 12954, amulet: 29804, body: 30779, legs: 30781, hands: 22981 };
+
+/** "The Great Olm rises with the power of acid." (in green) or "...flame." (in red), as RSProx sends them. */
+const riseLine = (element: OlmElementState | undefined) =>
+  element === undefined || element === 'empowered'
+    ? []
+    : [
+        { text: 'The Great Olm rises with the power of ' },
+        { text: element, color: element === 'acid' ? '#00ff00' : '#ff0000' },
+        { text: '.' },
+      ];
 
 describe('Great Olm combat rules, specials, and phase progression', () => {
   it('lets the head be hit outside the head phase (healed back next tick) and scales wrong-style damage by 1/3 on claws', () => {
@@ -423,7 +414,7 @@ describe('Great Olm combat rules, specials, and phase progression', () => {
         // No protection prayer to drop: no injury line (policy; no such hit recorded). A P1 run opens
         // with the element's rise line on this first tick.
         expect(chatLinesOf(e.getLastTickEvents())).toEqual([
-          ...(phase === '1' ? ACID_RISE_LINE : []),
+          ...(phase === '1' ? riseLine(olmState(e).element) : []),
           { text: "You've been electrocuted to the spot!" },
         ]);
       }
@@ -631,6 +622,59 @@ describe('Great Olm combat rules, specials, and phase progression', () => {
       if ((p3Hit?.baseDamage ?? 0) > 50) sawOver50 = true;
     }
     expect(sawOver50).toBe(true);
+  });
+
+  describe('portal damage, committed at the warp', () => {
+    /**
+     * A portal 10 tiles north of the player on `[32, 38]` (P1: 50; Phase 3: floor(5.4 * 10) = 54),
+     * the player set to `hp` with an anglerfish (heals 22), run through the warp at cast + 8.
+     */
+    function warpedAt(hp: number, phase: '1' | '3' = '1') {
+      const engine = makeEngine({ infiniteHealth: false, olmStartPhase: phase }, [32, 38], 97);
+      const encounter = Reflect.get(engine, 'encounter') as GreatOlmEncounter;
+      engine.setInventory([{ id: 13441 }]);
+      engine.executeEncounterCommand({ encounter: 'great_olm', type: 'trigger-portal' });
+      const portals = Reflect.get(encounter, 'portals') as { x: number; y: number; castTick: number }[];
+      portals[0] = { ...portals[0], x: 32, y: 48 };
+      const player = (Reflect.get(engine, 'worldState') as WorldState).getPlayer()!;
+      player.vitals.hp = hp;
+      player.stats.hitpoints.current = hp;
+      for (let t = 0; t < 8; t++) engine.advanceTick([32, 38]);
+      expect(engine.getState()).toMatchObject({ playerPosition: [32, 48], playerHP: hp });
+      return engine;
+    }
+    const portalHit = (engine: SimulationEngine) =>
+      engine.getState().damageHistory.filter((h) => h.source === 'OlmPortal');
+
+    it('deals no more than the HP at the warp, so eating on the next tick survives it', () => {
+      const engine = warpedAt(30);
+      engine.queueItemAction(0);
+      engine.advanceTick([32, 48]);
+      expect(engine.getState()).toMatchObject({ playerHP: 22, isAlive: true });
+      expect(portalHit(engine)).toMatchObject([{ baseDamage: 50, effectiveDamage: 30 }]);
+    });
+
+    it('kills a player who does not eat', () => {
+      const engine = warpedAt(30);
+      engine.advanceTick([32, 48]);
+      expect(engine.getState()).toMatchObject({ playerHP: 0, isAlive: false });
+      expect(portalHit(engine)).toMatchObject([{ baseDamage: 50, effectiveDamage: 30 }]);
+    });
+
+    it('deals its full damage to a player with more HP than it', () => {
+      const engine = warpedAt(80);
+      engine.advanceTick([32, 48]);
+      expect(engine.getState()).toMatchObject({ playerHP: 30, isAlive: true });
+      expect(portalHit(engine)).toMatchObject([{ baseDamage: 50, effectiveDamage: 50 }]);
+    });
+
+    it('caps the empowered damage the same way in Phase 3', () => {
+      const engine = warpedAt(30, '3');
+      engine.queueItemAction(0);
+      engine.advanceTick([32, 48]);
+      expect(engine.getState()).toMatchObject({ playerHP: 22, isAlive: true });
+      expect(portalHit(engine)).toMatchObject([{ baseDamage: 54, effectiveDamage: 30 }]);
+    });
   });
 
   it('publishes the portal tile from cast + 2, with its first floor graphic, through the teleport', () => {
@@ -2466,16 +2510,17 @@ describe('Great Olm combat rules, specials, and phase progression', () => {
     // The crystal leaves 1 HP: the siphon's hit takes 1, so the head heals 5.
     ['takes the last HP', 'crystal + 1'],
   ] as const)('heals the head and says "Your health is sapped!" only when a Life Siphon hit %s', (lands, playerHp) => {
-    const engine = makeEngine({ olmStartPhase: 'head', infiniteHealth: false, olmAttacks: true }, [33, 44], 1);
+    const engine = makeEngine({ olmStartPhase: 'head', infiniteHealth: false, olmAttacks: true }, [33, 44], 2);
     const world = Reflect.get(engine, 'worldState') as WorldState;
-    // Cast on tick 0, resolving on tick 8, the tick a falling crystal lands on the player's tile.
+    // Cast on tick 0, resolving on tick 8, the tick a falling crystal lands on the player's tile. (Seed 2:
+    // seed 1's run has a Deep Burn hit on tick 8 too, ahead of both.)
     engine.executeEncounterCommand({ encounter: 'great_olm', type: 'trigger-life-siphon' });
     advanceToTick(engine, 7, [33, 44]);
     const head = world.getNpc(OLM_HEAD_ACTOR_ID)!;
     head.vitals.hp = 400;
     if (playerHp === 'crystal + 1') {
       // The same run's crystal damage on tick 8, from an undisturbed probe.
-      const probe = makeEngine({ olmStartPhase: 'head', infiniteHealth: false, olmAttacks: true }, [33, 44], 1);
+      const probe = makeEngine({ olmStartPhase: 'head', infiniteHealth: false, olmAttacks: true }, [33, 44], 2);
       probe.executeEncounterCommand({ encounter: 'great_olm', type: 'trigger-life-siphon' });
       advanceToTick(probe, 7, [33, 44]);
       (Reflect.get(probe, 'worldState') as WorldState).getPlayer()!.vitals.hp = 99;
@@ -3045,7 +3090,7 @@ describe('Great Olm combat rules, specials, and phase progression', () => {
     expect(state.playerPosition).not.toEqual([34, 44]);
     expect(state.playerForcedMove).toEqual({ from: [34, 44], to: state.playerPosition });
     expect(events.filter((ev) => ev.type === 'player_forced_move')).toMatchObject([
-      { from: [34, 44], to: state.playerPosition, sequenceId: OLM_CRYSTAL_BURST_SHOVE_SEQ },
+      { from: [34, 44], to: state.playerPosition, sequenceId: OLM_KNOCKBACK_SEQ },
     ]);
     expect(events.some((ev) => ev.type === 'attack_started' && ev.sourceId === 'player')).toBe(false);
     expect(engine.getAttackTarget()).toBe(OLM_LEFT_CLAW_ACTOR_ID);

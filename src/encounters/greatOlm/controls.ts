@@ -8,7 +8,7 @@ export const OLM_START_PHASE_KEY = 'olmStartPhase';
 export const OLM_SIDE_KEY = 'olmSide';
 export const OLM_ELEMENT_KEY = 'olmElement';
 
-const OLM_ELEMENT_LABELS: Readonly<Record<OlmElement, string>> = { acid: 'Acid' };
+const OLM_ELEMENT_LABELS: Readonly<Record<OlmElement, string>> = { acid: 'Acid', flame: 'Flame' };
 
 /** Olm's phases, as the `Start Phase` setup choice and the phase chips name them. */
 const OLM_PHASE_CHOICES = [
@@ -69,7 +69,12 @@ export function buildGreatOlmControls(): EncounterControls {
         ],
       },
       { key: 'olmAttacks', label: 'Olm Attacks' },
-      { key: 'olmSpecials', label: 'Specials & Elements', dependsOn: 'olmAttacks' },
+      {
+        key: 'olmSpecials',
+        label: 'Special Attacks',
+        dependsOn: 'olmAttacks',
+        info: 'Turn this off to limit Olm to standard attacks and Prayer Spheres.',
+      },
       {
         key: 'olmMageHandDead',
         label: 'Start 4:1 (Mage Dead)',

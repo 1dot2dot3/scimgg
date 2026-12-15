@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isNpcTargetable, type NpcActor } from '../../core/actors/NpcActor';
 import type { PlayerActor } from '../../core/actors/PlayerActor';
+import type { ActorId } from '../../core/actors/types';
 import type { ArenaConfig } from '../../core/arena/ArenaConfig';
 import type { TargetHitParams, TargetHitResolution } from '../../core/combat/CombatSystem';
 import { lookupPrayerMultipliersFromState } from '../../core/combat/formulaInputs';
@@ -18,8 +19,11 @@ import type {
   EncounterCommandResult,
   EncounterCompletionOwnership,
   EncounterContext,
+  EncounterEngineContext,
   EncounterEngineRules,
+  EncounterInput,
   EncounterNpcDefeat,
+  EncounterNpcInteraction,
   EncounterPlayerAttackContext,
   EncounterPlayerAttackInfo,
   EncounterPlayerAttackResolvedContext,
@@ -28,6 +32,7 @@ import type {
   EncounterRunStartContext,
   EnvironmentalDamage,
   HookResult,
+  NpcInteractionReach,
 } from '../../core/encounters/types';
 import {
   type EncounterClipCue,
@@ -39,21 +44,25 @@ import {
 } from '../../core/events/encounterVisual';
 import { CHAT_HIGHLIGHT_COLORS } from '../../core/events/gameMessages';
 import type { TickEvents } from '../../core/events/TickEvents';
+import { type AttackKind, PLAYER_OVERHEAD_TEXT_CYCLES } from '../../core/events/types';
 import { NpcDefinitionCollection } from '../../core/npcs';
 import { mulberry32 } from '../../core/rng';
-import { withStatCurrent } from '../../core/statLevels';
+import { drainStat, withStatCurrent } from '../../core/statLevels';
 import {
   createOlmClawRegenActor,
+  createOlmFireWallActor,
   createOlmHeadActor,
   createOlmLeftClawActor,
   createOlmRightClawActor,
+  olmFireWallDefinition,
   olmHeadDefinition,
   olmLeftClawDefinition,
   olmRightClawDefinition,
 } from '../../npcs/olm/actors';
 import {
-  OLM_CRYSTAL_BURST_SHOVE_SEQ,
+  OLM_FIRE_WALL_ACTOR_PREFIX,
   OLM_HEAD_ACTOR_ID,
+  OLM_KNOCKBACK_SEQ,
   OLM_LEFT_CLAW_ACTOR_ID,
   OLM_LEFT_CLAW_REGEN_ACTOR_ID,
   OLM_RIGHT_CLAW_ACTOR_ID,
@@ -61,12 +70,16 @@ import {
   OLM_SEQS,
   OLM_SPOTANIMS,
 } from '../../npcs/olm/constants';
-import { actorVisualTarget } from '../../npcs/projectileCue';
+import { actorVisualTarget, npcProjectileSource } from '../../npcs/projectileCue';
+import { LOCAL_PLAYER_NAME } from '../../types/player';
+import { COMBAT_SKILLS } from '../../types/playerState';
 import { type Coordinate, type MechanicsConfig, PrayerType } from '../../types/simulation';
 import type { GreatOlmEncounterCommand } from './commands';
 import {
   buildOlmArenaConfig,
+  canSpawnOlmFlameWallAt,
   GREAT_OLM_KIND,
+  hasOlmFlameWallRoom,
   isInOlmFov,
   isOlmElement,
   isOlmMainFloorTile,
@@ -79,12 +92,14 @@ import {
   OLM_CLAW_SPECIAL_EVENT,
   OLM_CRYSTAL_BURST_EVENT,
   OLM_CYCLE_STEP,
+  OLM_DOUSE_ITEM_METHOD,
   OLM_ELEMENT_CHAT_COLORS,
   OLM_ELEMENTS,
   OLM_ENTRANCE_Y,
   OLM_EXIT_CRYSTAL_EVENT,
   OLM_EXIT_CRYSTAL_SHATTER_TICKS,
   OLM_EXIT_CRYSTAL_TILE,
+  OLM_FIRE_DOUSED_EVENT,
   OLM_LIFE_SIPHON_HIT_EVENT,
   OLM_MAGIC_SPLASH_EVENT,
   OLM_NPC_SPAWNS,
@@ -109,6 +124,7 @@ import {
   type PrayerSphereType,
 } from './constants';
 import { buildGreatOlmControls, OLM_ELEMENT_KEY, OLM_SIDE_KEY, OLM_START_PHASE_KEY } from './controls';
+import { DOUSE_ITEM_ANIMATION_ID, type DouseMethod, douseReach, findDouseMethod } from './douse';
 import { OLM_FLOOR_INDEX_MAX, olmFacedFloorIndexRange, pickStratifiedFloorTiles } from './floorTargeting';
 import {
   chooseHeadAttack,
@@ -176,7 +192,7 @@ const OLM_AUTO_PROTECTED_SHARE = 0.25;
 const OLM_AUTO_BASE_END_CYCLES = 46;
 const OLM_AUTO_CYCLES_PER_TILE = 5;
 /**
- * The slower head projectiles to a tile (Acid Spray, Life Siphon): `46 + 10 * chebyshev(mouth tile,
+ * The slower head projectiles (Acid Spray, Life Siphon, Deep Burn): `46 + 10 * chebyshev(mouth tile,
  * target tile)` end cycles (great-olm-facts-spec.md).
  */
 const OLM_SLOW_HEAD_PROJECTILE_BASE_END_CYCLES = 46;
@@ -300,6 +316,33 @@ const CYCLES_PER_TICK = 30;
  */
 const OLM_HEAD_ACTION_SEQ_TICKS = 3;
 
+/** Per-tile `fireWallTravel2` (1348) wave slopes from far wall toward Olm (RSProx `MAP_PROJANIM` captures). */
+const FLAME_WALL_WAVE_SLOPES = [50, 44, 38, 33, 27, 22, 16, 11, 5] as const;
+/**
+ * Flame Wall timing in the later delayed-action timing (great-olm-policy.md): the blocking and any leap
+ * at cast + 2, the Fire NPCs at + 4, expiry (and the scorch) at + 11. The other timing is + 1, + 3, + 10.
+ */
+const FLAME_WALL_BLOCK_TICKS = 2;
+const FLAME_WALL_FIRE_SPAWN_TICKS = 4;
+const FLAME_WALL_EXPIRY_TICKS = 11;
+/** Typeless damage of a leap off a wall tile and of the scorch at expiry: group-raid ranges, kept for scale 1 (open question 32). */
+const FLAME_WALL_LEAP_DAMAGE = { min: 5, max: 10 } as const;
+const FLAME_WALL_SCORCH_DAMAGE = { min: 41, max: 65 } as const;
+/** A doused Fire's tile opens a tick after the douse and the Fire goes a tick later (RSProx `sub-3285`). */
+const FIRE_DOUSE_UNBLOCK_TICKS = 1;
+const FIRE_DOUSE_DESPAWN_TICKS = 2;
+/** Deep Burn's pulses ({@link GreatOlmEncounter.stepDeepBurn}). */
+const DEEP_BURN_PULSES = 6;
+const DEEP_BURN_PULSE_INTERVAL_TICKS = 8;
+const DEEP_BURN_DAMAGE = 5;
+const DEEP_BURN_STAT_DRAIN = 2;
+const DEEP_BURN_SPOT_HEIGHT = 110;
+/**
+ * The burning player's say on every pulse from the landing tick (RSProx: six a burn, 77 in all), which
+ * the client also prints as the player's public chat (live kills: 398 of 398).
+ */
+const DEEP_BURN_SAY = 'Burn with me!';
+
 const NEIGHBOUR_OFFSETS: readonly Coordinate[] = [
   [-1, 1],
   [0, 1],
@@ -368,7 +411,9 @@ interface PendingPrayerSphere {
 interface PendingHazardDamage {
   readonly tick: number;
   readonly damage: number;
-  readonly source: 'OlmPrayerSphere' | 'OlmPortal';
+  readonly source: 'OlmPrayerSphere' | 'OlmPortal' | 'OlmDeepBurn';
+  /** See {@link EnvironmentalDamage.hpAtCalculation}: set for a hit committed when it was queued. */
+  readonly hpAtCalculation?: number;
 }
 
 /** An acid pool (LOC `30032`), gone on `expireTick`. */
@@ -429,6 +474,35 @@ interface CrystalWaveSchedule {
   single: boolean;
 }
 
+/** A Fire (NPC 7558) standing on one wall tile. */
+interface FlameWallFire {
+  readonly actorId: string;
+  readonly tile: Coordinate;
+}
+
+/**
+ * A Flame Wall cast on `castTick`: its 20 tiles (`x = 28..37` on `corridorY ± 1`) block from cast + 2
+ * (`blocked`), carry a Fire each from cast + 4 (`spawned`) and expire at cast + 11. A tile whose Fire
+ * was doused or is otherwise gone (`openTiles`) stops blocking.
+ */
+interface FlameWallState {
+  readonly corridorY: number;
+  readonly castTick: number;
+  readonly tiles: readonly Coordinate[];
+  readonly fires: FlameWallFire[];
+  readonly openTiles: Set<string>;
+  blocked: boolean;
+  spawned: boolean;
+}
+
+/** A doused Fire: its tile opens on `unblockTick`, and the Fire goes on `despawnTick`. */
+interface PendingDouse {
+  readonly actorId: string;
+  readonly tile: Coordinate;
+  readonly unblockTick: number;
+  readonly despawnTick: number;
+}
+
 interface VisualBatch {
   readonly animations: EncounterClipCue[];
   readonly projectiles: NpcProjectileCue[];
@@ -445,6 +519,55 @@ interface PartAnimState {
 }
 
 const createVisualBatch = (): VisualBatch => ({ animations: [], projectiles: [], graphics: [] });
+
+/** A Douse with nothing that will do (live kills: 20 of 20 failures, each after walking beside the Fire). */
+const DOUSE_FAILED_LINE = "The magical fire doesn't seem likely to be affected by anything you're carrying.";
+
+/** Douse projectiles fly from cycle 51 to 60 and impacts land at 60, whatever the distance (`douse.ts`). */
+const DOUSE_PROJECTILE_START_CYCLES = 51;
+const DOUSE_IMPACT_CYCLES = 60;
+
+/**
+ * A Douse as the player is seen to do it: the method's seq (and a spell's cast graphic at height 92),
+ * then a spell's projectile and its impact on the Fire's tile.
+ */
+function emitDouseVisuals(tickEvents: TickEvents, player: PlayerActor, fire: Coordinate, method: DouseMethod): void {
+  if (method.kind === 'item') {
+    tickEvents.emit({ type: 'spell_self_cast', animationId: DOUSE_ITEM_ANIMATION_ID, spotAnimId: -1 });
+    return;
+  }
+  const { spell } = method;
+  tickEvents.emit({ type: 'spell_self_cast', animationId: spell.castAnimationId, spotAnimId: -1 });
+  const fireCenter: Coordinate = [fire[0] + 0.5, fire[1] + 0.5];
+  const projectiles: NpcProjectileCue[] =
+    spell.projectileId < 0
+      ? []
+      : [
+          {
+            spotAnimId: spell.projectileId,
+            sourcePosition: spell.projectileFromTarget ? fireCenter : npcProjectileSource(player),
+            target: { kind: 'tile', position: [...fire] },
+            startDelayCycles: DOUSE_PROJECTILE_START_CYCLES,
+            endDelayCycles: DOUSE_IMPACT_CYCLES,
+            slope: 16,
+            startOffset: 64,
+            startHeight: 172,
+            endHeight: spell.projectileEndHeight,
+          },
+        ];
+  const graphics: EncounterGraphicCue[] = [
+    tileGraphic(spell.impactSpotAnimId, fire[0], fire[1], DOUSE_IMPACT_CYCLES, spell.impactHeight),
+  ];
+  if (spell.castSpotAnimId >= 0) {
+    graphics.unshift({
+      spotAnimId: spell.castSpotAnimId,
+      target: { kind: 'attached', actorId: player.id },
+      delayCycles: 0,
+      height: 92,
+    });
+  }
+  emitEncounterVisual(tickEvents, { animations: [], projectiles, graphics });
+}
 
 function tileGraphic(spotAnimId: number, x: number, y: number, delayCycles = 0, height = 0): EncounterGraphicCue {
   return { spotAnimId, target: { kind: 'tile', position: [x, y] }, delayCycles, height };
@@ -516,6 +639,7 @@ export class GreatOlmEncounter implements Encounter {
     olmHeadDefinition.register(undefined),
     olmLeftClawDefinition.register(undefined),
     olmRightClawDefinition.register(undefined),
+    olmFireWallDefinition.register(undefined),
   ]);
 
   // Run configuration (from mechanics)
@@ -593,6 +717,10 @@ export class GreatOlmEncounter implements Encounter {
   private headAttackReadyAt: HeadAttackReadyAt = initialHeadAttackReadyAt();
   private prayerSphereCooldown = 0;
 
+  private burnTicksRemaining = 0;
+  /** The tick a Deep Burn in flight lands and starts the burn ({@link stepDeepBurn}). */
+  private deepBurnLandTick: number | null = null;
+
   // Active hazards
   /** Restarts with every run: ids, and the falling crystals' drop tiles hashed from them, must replay. */
   private nextHazardId = 1;
@@ -612,6 +740,10 @@ export class GreatOlmEncounter implements Encounter {
   private fallingCrystals: FallingCrystalState[] = [];
   private crystalWaves: CrystalWaveSchedule | null = null;
   private lifeSiphons: LifeSiphonState[] = [];
+  private flameWalls: FlameWallState[] = [];
+  private pendingDouses: PendingDouse[] = [];
+  /** The tiles every blocking Flame Wall closes, less its open ones ({@link rebuildBlockedFireTiles}). */
+  private readonly blockedFireTiles = new Set<string>();
 
   constructor(encounterSeed = Math.floor(Math.random() * 0x100000000)) {
     this.encounterSeed = seedsSchema.parse({ encounterSeed }).encounterSeed;
@@ -636,7 +768,7 @@ export class GreatOlmEncounter implements Encounter {
   }
 
   getArenaConfig(): ArenaConfig {
-    return buildOlmArenaConfig(this.transitionTicks > 0 ? null : this.side);
+    return buildOlmArenaConfig(this.transitionTicks > 0 ? null : this.side, this.blockedFireTiles);
   }
 
   refineArenaConfig(): ArenaConfig {
@@ -840,12 +972,17 @@ export class GreatOlmEncounter implements Encounter {
     this.acidDrip = null;
     this.pendingAcidSplashes = [];
     this.acidPools = [];
+    this.burnTicksRemaining = 0;
+    this.deepBurnLandTick = null;
     this.crystalBursts = [];
     this.lightningBolts = [];
     this.portals = [];
     this.fallingCrystals = [];
     this.crystalWaves = null;
     this.lifeSiphons = [];
+    this.flameWalls = [];
+    this.pendingDouses = [];
+    this.blockedFireTiles.clear();
   }
 
   private isEmpowered(): boolean {
@@ -935,7 +1072,9 @@ export class GreatOlmEncounter implements Encounter {
   getEngineRules(): EncounterEngineRules {
     return {
       multiCombat: true,
-      validateAttack: () => {
+      validateAttack: (_attackKind: AttackKind, targetId: ActorId) => {
+        // Fire Wall NPCs (7558) are doused via npcInteraction rather than attacked.
+        if (targetId.startsWith(OLM_FIRE_WALL_ACTOR_PREFIX)) return false;
         if (this.transitionTicks > 0 || this.isComplete) return false;
         return null;
       },
@@ -952,6 +1091,62 @@ export class GreatOlmEncounter implements Encounter {
     // Five times the HP it took: no more than the player had.
     this.landedLifeSiphonHeals.push(OLM_LIFE_SIPHON_HEAL_MULTIPLIER * Math.min(info.hpBefore, info.effectiveDamage));
     return { gameMessage: [{ text: 'Your health is sapped!' }] };
+  }
+
+  acceptsInput(input: EncounterInput, ctx: EncounterEngineContext): boolean {
+    return input.kind === 'npcInteraction' && this.isDousableFire(input.targetId, ctx.world);
+  }
+
+  /** A Douse resolves from a spell's range when the player can cast one, else from beside the Fire. */
+  getNpcInteractionReach(targetId: ActorId, ctx: EncounterEngineContext): NpcInteractionReach | undefined {
+    const player = ctx.world.getPlayer();
+    return player && this.isDousableFire(targetId, ctx.world) ? douseReach(player) : undefined;
+  }
+
+  /**
+   * Douse on a Fire, once the player is in its reach (`douse.ts`): the lowest-level water or ice spell of
+   * their spellbook they can cast, else the first water vessel they carry, which it uses up. "You douse
+   * the flame." (a spam line), the method's cast, projectile and impact, and the splash sound on the
+   * Fire's tile at once; the tile opens a tick later and the Fire goes the tick after (RSProx
+   * `sub-3285`). With neither, the game line that nothing carried will do and no douse. Runes are
+   * checked, not spent, and nothing gives XP (policy).
+   */
+  onNpcInteraction({ targetId }: EncounterNpcInteraction, ctx: EncounterContext): void {
+    const player = ctx.world.getPlayer();
+    const fireNpc = ctx.world.getNpc(targetId);
+    if (!player?.alive || !fireNpc || !this.isDousableFire(targetId, ctx.world)) return;
+
+    const method = findDouseMethod(player);
+    if (!method) {
+      emitGameMessage(ctx.tickEvents, DOUSE_FAILED_LINE);
+      return;
+    }
+    if (method.kind === 'item' && method.leaves !== null)
+      ctx.replacePlayerInventoryItem(method.slotIndex, method.leaves);
+
+    const tile: Coordinate = [...fireNpc.position];
+    this.pendingDouses.push({
+      actorId: targetId,
+      tile,
+      unblockTick: ctx.tick + FIRE_DOUSE_UNBLOCK_TICKS,
+      despawnTick: ctx.tick + FIRE_DOUSE_DESPAWN_TICKS,
+    });
+    emitDouseVisuals(ctx.tickEvents, player, tile, method);
+    ctx.tickEvents.emit({
+      type: OLM_FIRE_DOUSED_EVENT,
+      position: [...tile],
+      method: method.kind === 'spell' ? method.spell.name : OLM_DOUSE_ITEM_METHOD,
+    });
+    ctx.tickEvents.emit({ type: 'game_message', kind: 'spam', segments: [{ text: 'You douse the flame.' }] });
+  }
+
+  /** A living Fire not already being doused. */
+  private isDousableFire(targetId: ActorId, world: EncounterEngineContext['world']): boolean {
+    return (
+      targetId.startsWith(OLM_FIRE_WALL_ACTOR_PREFIX) &&
+      world.getNpc(targetId)?.alive === true &&
+      !this.pendingDouses.some((douse) => douse.actorId === targetId)
+    );
   }
 
   private resolvePlayerHitOnOlm(params: TargetHitParams, tick: number): TargetHitResolution {
@@ -1132,7 +1327,8 @@ export class GreatOlmEncounter implements Encounter {
     this.stepLightningBolts(ctx, player, startPos, damages, visuals);
     this.stepLifeSiphons(ctx, startPos, damages, visuals);
     this.stepCrystalBursts(ctx, startPos, damages, visuals);
-    this.stepPortals(ctx, startPos, visuals);
+    this.stepPortals(ctx, startPos, damages, visuals);
+    this.stepFlameWalls(ctx, damages);
     // After this band's shoves and teleports: a drip pools the tile they put the player on.
     this.stepAcidPools(ctx, player, startPos, damages);
 
@@ -1202,6 +1398,11 @@ export class GreatOlmEncounter implements Encounter {
         ctx.tickEvents.emit({ type: OLM_LIFE_SIPHON_HIT_EVENT, position: [...OLM_NPC_SPAWNS[this.side].head] });
       }
     }
+    // A player killed earlier this tick is burned no more.
+    if (this.isComplete || !player?.alive) return [];
+    const visuals = createVisualBatch();
+    this.stepDeepBurn(ctx, player, visuals);
+    emitEncounterVisual(ctx.tickEvents, visuals);
     return [];
   }
 
@@ -1265,6 +1466,14 @@ export class GreatOlmEncounter implements Encounter {
           this.startAcidDrip(ctx.tick);
         }
         return { gameEvents: [] };
+      }
+      case 'trigger-flame-wall': {
+        // On an edge row (`y <= 35` or `y >= 51`) it does nothing, as a real cast does; ignores head
+        // facing so the trigger works with `Olm Attacks` off (great-olm-policy.md, Flame Wall).
+        if (head) {
+          this.startFlameWall(ctx.playerPos, ctx.tick, visuals);
+        }
+        return { gameEvents: this.buildVisualEvents(visuals) };
       }
       case 'trigger-life-siphon': {
         if (head) {
@@ -1561,9 +1770,11 @@ export class GreatOlmEncounter implements Encounter {
 
   /**
    * One head attack: the 1/5 style roll, then `chooseHeadAttack` (great-olm-facts-spec.md). A chosen
-   * elemental attack or Life Siphon starts its cooldowns; with Specials & Elements off a standard auto
+   * elemental attack or Life Siphon starts its cooldowns; with Special Attacks off a standard auto
    * fires in its place, so every roll and the Prayer Sphere rate stay as with it on (great-olm-policy.md,
-   * Practice Controls).
+   * Practice Controls). A Flame Wall chosen where it cannot be cast (a Flame Skip: no room for both
+   * walls, or a wall row outside the head's FOV) still counts as the attack but starts no cooldown and
+   * fires nothing, or the auto with specials off.
    */
   private performHeadAttack(
     head: NpcActor,
@@ -1587,8 +1798,14 @@ export class GreatOlmEncounter implements Encounter {
     switch (choice.kind) {
       case 'elemental':
       case 'lifeSiphon':
-        // An attack that can fail (#102's Flame Wall with no room) returns here, before its cooldowns,
-        // still firing the auto with specials off; it never falls back to Life Siphon.
+        if (
+          choice.kind === 'elemental' &&
+          choice.id === 'flameWall' &&
+          !canSpawnOlmFlameWallAt(ctx.playerPos, this.headDirection, this.side)
+        ) {
+          if (mechanics.olmSpecials === false) this.fireStandardAutoAttack(head, player, ctx, visuals, autoStyle);
+          return;
+        }
         startHeadAttackCooldowns(this.headAttackReadyAt, choice, attackIndex);
         if (mechanics.olmSpecials === false) this.fireStandardAutoAttack(head, player, ctx, visuals, autoStyle);
         else if (choice.kind === 'lifeSiphon') this.fireLifeSiphon(ctx, visuals);
@@ -1615,6 +1832,12 @@ export class GreatOlmEncounter implements Encounter {
         return;
       case 'acidSpray':
         this.fireAcidSpray(ctx, visuals);
+        return;
+      case 'flameWall':
+        this.startFlameWall(ctx.playerPos, ctx.tick, visuals);
+        return;
+      case 'deepBurn':
+        this.fireDeepBurn(player, ctx, visuals);
         return;
     }
   }
@@ -1868,6 +2091,64 @@ export class GreatOlmEncounter implements Encounter {
       if (roll < 0) return count;
     }
     return OLM_ACID_SPRAY_COUNT_WEIGHTS[OLM_ACID_SPRAY_COUNT_WEIGHTS.length - 1][0];
+  }
+
+  /**
+   * Flame Wall: walls on the rows either side of the target's start-of-tick row, with no chat line: two
+   * `1347` from the mouth to the far wall's tile on each wall row, then a `1348` from there to each of
+   * the row's other 9 tiles (RSProx: every cast sends all 18). On an edge row with no floor room for
+   * both walls ({@link hasOlmFlameWallRoom}) it sends nothing; a real cast also requires both wall rows
+   * inside the head's current FOV ({@link canSpawnOlmFlameWallAt} in {@link performHeadAttack}).
+   */
+  private startFlameWall(playerPos: Coordinate, castTick: number, visuals: VisualBatch): void {
+    if (!hasOlmFlameWallRoom(playerPos)) return;
+    const corridorY = playerPos[1];
+    const farWallX = this.side === 'east' ? OLM_ARENA_RECT.minX : OLM_ARENA_RECT.maxX;
+    const stepX = this.side === 'east' ? 1 : -1;
+    const rows = [corridorY - 1, corridorY + 1];
+    const tiles: Coordinate[] = [];
+
+    for (const rowY of rows) {
+      this.pushHeadProjectile(visuals, OLM_SPOTANIMS.fireWallTravel1, { kind: 'tile', position: [farWallX, rowY] }, 60);
+      for (let i = 0; i < FLAME_WALL_WAVE_SLOPES.length; i++) {
+        const destX = farWallX + stepX * (i + 1);
+        visuals.projectiles.push({
+          spotAnimId: OLM_SPOTANIMS.fireWallTravel2,
+          sourcePosition: [farWallX + 0.5, rowY + 0.5],
+          target: { kind: 'tile', position: [destX, rowY] },
+          startDelayCycles: 60,
+          endDelayCycles: 90,
+          slope: FLAME_WALL_WAVE_SLOPES[i],
+          startOffset: 0,
+          startHeight: 0,
+          endHeight: 0,
+        });
+      }
+      for (let x = OLM_ARENA_RECT.minX; x <= OLM_ARENA_RECT.maxX; x++) {
+        if (isOlmMainFloorTile(x, rowY)) tiles.push([x, rowY]);
+      }
+    }
+
+    this.flameWalls.push({
+      corridorY,
+      castTick,
+      tiles,
+      fires: [],
+      openTiles: new Set(),
+      blocked: false,
+      spawned: false,
+    });
+  }
+
+  /**
+   * Deep Burn: a `1349` projectile that burns the player from the tick it lands; the burn's pulses are
+   * {@link stepDeepBurn}. No cast line; the landing sends the infection line (RSProx `sub-843`).
+   */
+  private fireDeepBurn(player: PlayerActor, ctx: EncounterContext, visuals: VisualBatch): void {
+    const endDelayCycles = slowHeadProjectileEndCycles(olmMouthTile(this.side, this.headDirection), ctx.playerPos);
+    const impactDelayTicks = this.impactTicksFromEndDelayCycles(endDelayCycles);
+    this.pushHeadProjectile(visuals, OLM_SPOTANIMS.burnProjectile, actorVisualTarget(player), endDelayCycles, 160, 0);
+    this.deepBurnLandTick = ctx.tick + impactDelayTicks;
   }
 
   private fireLifeSiphon(ctx: EncounterContext, visuals: VisualBatch): void {
@@ -2288,8 +2569,8 @@ export class GreatOlmEncounter implements Encounter {
   }
 
   /**
-   * "The Great Olm rises with the power of acid." as an elemental phase's parts appear, the element's
-   * name colored (RSProx; no line for P3).
+   * "The Great Olm rises with the power of acid." (or flame) as an elemental phase's parts appear, the
+   * element's name colored (RSProx; no line for P3).
    */
   private emitElementLine(ctx: EncounterContext): void {
     if (this.element === 'empowered') return;
@@ -2371,6 +2652,7 @@ export class GreatOlmEncounter implements Encounter {
     this.cueCut = { beforeTick: tick + 1, includesAutos: false };
     if (fallTick <= tick) this.emitPhaseAnimSound(ctx, 'fall');
     // Policy: the hazards still in flight are cleared; in the game they play out.
+    for (const fw of this.flameWalls) this.despawnFires(ctx, fw);
     this.clearAllHazardState();
     this.reinstallArenaConfig();
     if (ownership === 'encounter-owned') {
@@ -2424,12 +2706,16 @@ export class GreatOlmEncounter implements Encounter {
   /**
    * At a P1/P2 head fall. Launched Prayer Spheres finish, with the damage they leave for the next tick
    * (recordings: impacts on the fall tick, `DmNE3_ZY@2471`, and after it, `OeNrkmq8@3675`); a portal's
-   * damage is always due before a fall could clear it.
+   * damage is always due before a fall could clear it. Flame Walls, their Fires and a running Deep Burn
+   * run on to their normal end (great-olm-facts-spec.md): `stepFlameWalls` and `stepDeepBurn` keep
+   * running through the transition, and the arena keeps the walls' tiles while the side is null.
    */
   private clearTemporaryEffects(): void {
     // Spits still in flight leave no pool; a drip runs on (live kills: drips cast 2 ticks before a
     // fall kept adding pools for their full length).
     this.pendingAcidSplashes = [];
+    // A Deep Burn still in flight is dropped as the spits are (policy: no recording has one).
+    this.deepBurnLandTick = null;
     this.queuedDebugSpheres = [];
     this.pendingHeadHeals = [];
     this.lifeSiphons = [];
@@ -2473,9 +2759,62 @@ export class GreatOlmEncounter implements Encounter {
         waiting.push(entry);
         continue;
       }
-      damages.push({ baseDamage: entry.damage, attackType: 'typeless', source: entry.source });
+      damages.push({
+        baseDamage: entry.damage,
+        attackType: 'typeless',
+        source: entry.source,
+        ...(entry.hpAtCalculation === undefined ? {} : { hpAtCalculation: entry.hpAtCalculation }),
+      });
     }
     this.pendingHazardDamage = waiting;
+  }
+
+  /**
+   * A Deep Burn starts on the tick its projectile lands, with the infection line, and pulses every 8
+   * ticks from then, six in all: graphic `1351` on the player (and its `740`) as the player says
+   * "Burn with me!" over their head and in public chat, 2 drained from each combat stat (to no less
+   * than 1, the shared `drainStat` floor) and from Prayer at once, and 5 typeless the next tick
+   * (RSProx `sub-843`). The last pulse sends the dissipate line.
+   */
+  private stepDeepBurn(ctx: EncounterContext, player: PlayerActor, visuals: VisualBatch): void {
+    if (this.deepBurnLandTick !== null && ctx.tick >= this.deepBurnLandTick) {
+      this.deepBurnLandTick = null;
+      // A fresh hit restarts the burn; the first pulse is this tick.
+      this.burnTicksRemaining = (DEEP_BURN_PULSES - 1) * DEEP_BURN_PULSE_INTERVAL_TICKS + 1;
+      emitGameMessage(ctx.tickEvents, 'The Great Olm infects you with a burning overwhelming power.');
+    }
+    if (this.burnTicksRemaining <= 0) return;
+    this.burnTicksRemaining--;
+    if (this.burnTicksRemaining % DEEP_BURN_PULSE_INTERVAL_TICKS !== 0) return;
+    visuals.graphics.push({
+      spotAnimId: OLM_SPOTANIMS.burnSpot,
+      target: { kind: 'attached', actorId: player.id },
+      delayCycles: 0,
+      height: DEEP_BURN_SPOT_HEIGHT,
+    });
+    ctx.tickEvents.emit({
+      type: 'overhead_text',
+      anchor: { kind: 'actor', actorId: player.id },
+      overheadText: DEEP_BURN_SAY,
+      durationCycles: PLAYER_OVERHEAD_TEXT_CYCLES,
+    });
+    let nextStats = player.stats;
+    for (const skill of COMBAT_SKILLS) {
+      nextStats = withStatCurrent(nextStats, skill, drainStat(nextStats[skill].current, DEEP_BURN_STAT_DRAIN));
+    }
+    player.stats = nextStats;
+    ctx.drainPlayerPrayer(DEEP_BURN_STAT_DRAIN);
+    this.pendingHazardDamage.push({ tick: ctx.tick + 1, damage: DEEP_BURN_DAMAGE, source: 'OlmDeepBurn' });
+    if (this.burnTicksRemaining === 0) {
+      emitGameMessage(ctx.tickEvents, 'You feel the deep burning inside dissipate.');
+    }
+    // The client also prints the say as the player's public chat, after the tick's game lines.
+    ctx.tickEvents.emit({
+      type: 'game_message',
+      kind: 'public',
+      speaker: LOCAL_PLAYER_NAME,
+      segments: [{ text: DEEP_BURN_SAY }],
+    });
   }
 
   /**
@@ -2639,10 +2978,19 @@ export class GreatOlmEncounter implements Encounter {
    * through the teleport, and on the portal's tile every 2 ticks from cast + 2 (recordings: 18/19
    * casts, e.g. `cEhyuva1@2905`; the other ended early); the tile has no lasting effect. At cast + 8 a
    * player not already on the portal is moved onto it, and deterministic damage (`5 * d` in P1/P2,
-   * `floor(5.4 * d)` in empowered P3; 207/207 RuneLogs warps, uncapped at 50) lands a tick later.
-   * Olm does not heal from it (recordings: 19 casts).
+   * `floor(5.4 * d)` in empowered P3; 207/207 RuneLogs warps, uncapped at 50) lands a tick later,
+   * capped to the HP the player has at the warp, so eating on the next tick survives it (tick eating;
+   * great-olm-policy.md, Portal damage).
+   * Olm does not heal from it (recordings: 19 casts). The portal can stand on a Flame Wall's tiles or
+   * its corridor; a warp onto a wall tile that already blocks leaps the player off it at once
+   * ({@link leapOffBlockingWallTile}).
    */
-  private stepPortals(ctx: EncounterContext, startPos: Coordinate, visuals: VisualBatch): void {
+  private stepPortals(
+    ctx: EncounterContext,
+    startPos: Coordinate,
+    damages: EnvironmentalDamage[],
+    visuals: VisualBatch,
+  ): void {
     const player = ctx.world.getPlayer();
     const remaining: PortalState[] = [];
     for (const portal of this.portals) {
@@ -2673,11 +3021,15 @@ export class GreatOlmEncounter implements Encounter {
       ctx.tickEvents.emit({ type: OLM_PORTAL_WARP_EVENT, position: [...this.livePlayerPos(ctx)] });
       ctx.teleportPlayer([portal.x, portal.y], player?.facing ?? 0);
       emitGameMessage(ctx.tickEvents, 'As you had no pairing... you are taken to a random spot.');
+      // Committed at the warp, before this tick's other hazards and queued hits land, as an NPC attack
+      // is calculated on its turn.
       this.pendingHazardDamage.push({
         tick: ctx.tick + 1,
         damage: olmPortalDamage(this.phase, d),
         source: 'OlmPortal',
+        ...(player ? { hpAtCalculation: player.vitals.hp } : {}),
       });
+      this.leapOffBlockingWallTile(ctx, damages);
     }
     this.portals = remaining;
   }
@@ -2742,6 +3094,176 @@ export class GreatOlmEncounter implements Encounter {
   }
 
   /**
+   * Flame Walls, in the later delayed-action timing: at cast + 2 the wall tiles block and a player on one
+   * leaps off it; at cast + 4 a Fire stands on each tile still blocking; at cast + 11 the walls and Fires
+   * go, scorching a player still on the corridor row (great-olm-facts-spec.md). Douses open their tiles
+   * here, as does a Fire gone or dead for any other reason (defensive: Fires cannot be attacked).
+   */
+  private stepFlameWalls(ctx: EncounterContext, damages: EnvironmentalDamage[]): void {
+    let collisionChanged = this.stepPendingDouses(ctx);
+    const remaining: FlameWallState[] = [];
+
+    for (const fw of this.flameWalls) {
+      const age = ctx.tick - fw.castTick;
+      if (!fw.blocked && age >= FLAME_WALL_BLOCK_TICKS) {
+        fw.blocked = true;
+        collisionChanged = true;
+        this.rebuildBlockedFireTiles();
+        this.leapOffFlameWall(ctx, fw, damages);
+      }
+
+      if (!fw.spawned && age >= FLAME_WALL_FIRE_SPAWN_TICKS) {
+        fw.spawned = true;
+        for (const tile of fw.tiles) {
+          if (fw.openTiles.has(tileKey(tile[0], tile[1]))) continue;
+          const actorId = `${OLM_FIRE_WALL_ACTOR_PREFIX}${this.nextHazardId++}`;
+          fw.fires.push({ actorId, tile });
+          ctx.spawnNpc(createOlmFireWallActor(actorId, tile, ctx.tick));
+        }
+      }
+
+      for (const fire of fw.fires) {
+        const key = tileKey(fire.tile[0], fire.tile[1]);
+        if (fw.openTiles.has(key) || ctx.world.getNpc(fire.actorId)?.alive === true) continue;
+        if (this.pendingDouses.some((douse) => douse.actorId === fire.actorId)) continue;
+        fw.openTiles.add(key);
+        collisionChanged = true;
+      }
+
+      if (age >= FLAME_WALL_EXPIRY_TICKS) {
+        if (this.livePlayerPos(ctx)[1] === fw.corridorY) {
+          damages.push({
+            baseDamage: this.randomInt(FLAME_WALL_SCORCH_DAMAGE.min, FLAME_WALL_SCORCH_DAMAGE.max),
+            attackType: 'typeless',
+            source: 'OlmFlameWall',
+          });
+          emitGameMessage(ctx.tickEvents, 'You are scorched by the imbued flames.');
+        }
+        this.despawnFires(ctx, fw);
+        collisionChanged = true;
+        continue;
+      }
+      remaining.push(fw);
+    }
+
+    this.flameWalls = remaining;
+    if (collisionChanged) {
+      this.rebuildBlockedFireTiles();
+      this.reinstallArenaConfig();
+    }
+  }
+
+  /**
+   * A player on one of the wall's tiles as it starts to block takes 5-10 typeless and leaps one tile
+   * away from the corridor, or into it where that tile is not open floor (the NE rock `(37, 52)`, the
+   * entrance row's walls; {@link flameWallLeapTile}): a forced move with seq 1114. The
+   * game sends the hit and the chat line on this tick and the forced move the next (RSProx `sub-820`);
+   * the simulator moves the player at once. A portal warp onto a blocking wall tile leaps the same way
+   * ({@link leapOffBlockingWallTile}).
+   */
+  private leapOffFlameWall(ctx: EncounterContext, fw: FlameWallState, damages: EnvironmentalDamage[]): void {
+    const [px, py] = this.livePlayerPos(ctx);
+    if (!fw.tiles.some(([x, y]) => x === px && y === py)) return;
+    damages.push({
+      baseDamage: this.randomInt(FLAME_WALL_LEAP_DAMAGE.min, FLAME_WALL_LEAP_DAMAGE.max),
+      attackType: 'typeless',
+      source: 'OlmFlameWall',
+    });
+    emitGameMessage(ctx.tickEvents, 'You leap away from the flame, getting slightly scorched in the process.');
+    ctx.forceMovePlayer(this.flameWallLeapTile(ctx, fw, [px, py]), { sequenceId: OLM_KNOCKBACK_SEQ });
+  }
+
+  /**
+   * One tile away from the corridor, else into it. Only overlapping walls (debug triggers can cast one
+   * while another stands) can close both: then the nearest open floor tile, so the player never ends
+   * the tick inside a wall (policy).
+   */
+  private flameWallLeapTile(ctx: EncounterContext, fw: FlameWallState, [px, py]: Coordinate): Coordinate {
+    const closing = this.closingWallTiles(ctx);
+    const open = ([x, y]: Coordinate) =>
+      isOlmMainFloorTile(x, y) && !this.blockedFireTiles.has(tileKey(x, y)) && !closing.has(tileKey(x, y));
+    const outward: Coordinate = [px, py < fw.corridorY ? py - 1 : py + 1];
+    const corridor: Coordinate = [px, fw.corridorY];
+    if (open(outward)) return outward;
+    if (open(corridor)) return corridor;
+    const span = OLM_ARENA_RECT.maxY - OLM_ARENA_RECT.minY;
+    for (let r = 1; r <= span; r++) {
+      for (let dy = r; dy >= -r; dy--) {
+        for (let dx = -r; dx <= r; dx++) {
+          const tile: Coordinate = [px + dx, py + dy];
+          if (Math.max(Math.abs(dx), Math.abs(dy)) === r && open(tile)) return tile;
+        }
+      }
+    }
+    return corridor;
+  }
+
+  /**
+   * A player warped onto a wall tile that already blocks is pushed out of the wall: by a maintainer's
+   * recollection of the live game, not yet confirmed by a capture (open question 32). How is simulator
+   * policy mirroring the leap at cast + 2: on the warp's tick, the same destination, damage and chat
+   * line. A wall that only starts to block this tick is left to its own leap ({@link stepFlameWalls},
+   * later in the band), so the player is moved once, and never ends the tick inside a wall.
+   */
+  private leapOffBlockingWallTile(ctx: EncounterContext, damages: EnvironmentalDamage[]): void {
+    const [px, py] = this.livePlayerPos(ctx);
+    if (!this.blockedFireTiles.has(tileKey(px, py))) return;
+    const wall = this.flameWalls.find((fw) => fw.blocked && fw.tiles.some(([x, y]) => x === px && y === py));
+    if (wall) this.leapOffFlameWall(ctx, wall, damages);
+  }
+
+  /** Opens a doused Fire's tile a tick after the douse and despawns the Fire a tick later. */
+  private stepPendingDouses(ctx: EncounterContext): boolean {
+    let collisionChanged = false;
+    const waiting: PendingDouse[] = [];
+    for (const douse of this.pendingDouses) {
+      if (ctx.tick >= douse.unblockTick) {
+        const wall = this.flameWalls.find((fw) => fw.fires.some((fire) => fire.actorId === douse.actorId));
+        const key = tileKey(douse.tile[0], douse.tile[1]);
+        if (wall && !wall.openTiles.has(key)) {
+          wall.openTiles.add(key);
+          collisionChanged = true;
+        }
+      }
+      if (ctx.tick >= douse.despawnTick) {
+        if (ctx.world.getNpc(douse.actorId)) ctx.despawnNpc(douse.actorId);
+      } else {
+        waiting.push(douse);
+      }
+    }
+    this.pendingDouses = waiting;
+    return collisionChanged;
+  }
+
+  private despawnFires(ctx: EncounterContext, fw: FlameWallState): void {
+    for (const fire of fw.fires) {
+      if (ctx.world.getNpc(fire.actorId)) ctx.despawnNpc(fire.actorId);
+    }
+    this.pendingDouses = this.pendingDouses.filter((douse) => !fw.fires.some((fire) => fire.actorId === douse.actorId));
+  }
+
+  /** The tiles of the walls that start to block this tick and have not yet ({@link stepFlameWalls}). */
+  private closingWallTiles(ctx: EncounterContext): Set<string> {
+    return new Set(
+      this.flameWalls
+        .filter((fw) => !fw.blocked && ctx.tick - fw.castTick >= FLAME_WALL_BLOCK_TICKS)
+        .flatMap((fw) => fw.tiles.map(([x, y]) => tileKey(x, y))),
+    );
+  }
+
+  /** Every blocking wall's tiles less its open ones; callers reinstall the arena after. */
+  private rebuildBlockedFireTiles(): void {
+    this.blockedFireTiles.clear();
+    for (const fw of this.flameWalls) {
+      if (!fw.blocked) continue;
+      for (const [x, y] of fw.tiles) {
+        const key = tileKey(x, y);
+        if (!fw.openTiles.has(key)) this.blockedFireTiles.add(key);
+      }
+    }
+  }
+
+  /**
    * Onto a random walkable neighbouring tile (recordings: NE, NE, N, NW, E), as a forced move with
    * the knockback sequence: the target survives and the player's turn waits a tick (open questions
    * item 15).
@@ -2749,12 +3271,15 @@ export class GreatOlmEncounter implements Encounter {
   private shovePlayerOffTile(ctx: EncounterContext): void {
     const [px, py] = this.livePlayerPos(ctx);
     const walkable = this.getArenaConfig().walkableTiles;
-    const targets = NEIGHBOUR_OFFSETS.map(([dx, dy]): Coordinate => [px + dx, py + dy]).filter(([x, y]) =>
-      walkable?.has(tileKey(x, y)),
+    // A Flame Wall that starts to block later this band ({@link stepFlameWalls}) is closed to the shove
+    // too, so one tick never moves the player twice, shoved onto a wall tile and leaped off it (policy).
+    const closing = this.closingWallTiles(ctx);
+    const targets = NEIGHBOUR_OFFSETS.map(([dx, dy]): Coordinate => [px + dx, py + dy]).filter(
+      ([x, y]) => walkable?.has(tileKey(x, y)) && !closing.has(tileKey(x, y)),
     );
     if (targets.length === 0) return;
     const target = targets[Math.floor(this.random() * targets.length)];
-    ctx.forceMovePlayer(target, { sequenceId: OLM_CRYSTAL_BURST_SHOVE_SEQ });
+    ctx.forceMovePlayer(target, { sequenceId: OLM_KNOCKBACK_SEQ });
   }
 
   private randomInt(min: number, max: number): number {
@@ -2846,6 +3371,8 @@ export class GreatOlmEncounter implements Encounter {
             : [],
         ),
       ),
+      flameWalls: this.flameWalls.map(({ corridorY }) => ({ corridorY })),
+      burnTicksRemaining: this.burnTicksRemaining,
       acidDripTicks: this.acidDrip ? Math.max(0, this.acidDrip.endTick - ctx.tick) : 0,
     };
 

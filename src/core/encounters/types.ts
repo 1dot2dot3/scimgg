@@ -5,6 +5,7 @@ import type { NpcActor } from '../actors/NpcActor';
 import type { PlayerActor } from '../actors/PlayerActor';
 import type { ActorId, DamageType, EquipmentSlot } from '../actors/types';
 import type { ArenaConfig } from '../arena/ArenaConfig';
+import type { MeleeReach } from '../combat/attackTypes';
 import type {
   AttackResolution,
   DamageAppliedInfo,
@@ -258,6 +259,20 @@ export interface InterfacePress {
 export type EncounterNpcInteraction = { readonly kind: 'npcInteraction'; readonly targetId: ActorId };
 /** A click on one of the encounter's interactable scenery objects, by its {@link EncounterLocInteractionTarget.key}. */
 export type EncounterLocInteraction = { readonly kind: 'locInteraction'; readonly key: string };
+/**
+ * Where an NPC interaction resolves from (`Encounter.getNpcInteractionReach`): within `range` tiles
+ * of the NPC's footprint, through the same obstruction test as an attack (`isInAttackRange` with
+ * walls): line of sight beyond one tile, and at one tile a wall-free cardinal edge, or line of sight
+ * to a diagonal tile too with `meleeReach: 'diagonal'`.
+ */
+export interface NpcInteractionReach {
+  readonly range: number;
+  readonly meleeReach: MeleeReach;
+}
+
+/** Standing beside the NPC, as for a melee attack: every interaction an encounter does not widen. */
+export const DEFAULT_NPC_INTERACTION_REACH: NpcInteractionReach = { range: 1, meleeReach: 'cardinal' };
+
 export type EncounterInput =
   | { readonly kind: 'equipmentSlotClick'; readonly slot: EquipmentClickSlot }
   | ({ readonly kind: 'interfaceClick' } & EncounterInterfaceClick)
@@ -400,6 +415,11 @@ export interface EncounterContext {
    */
   forceMovePlayer: (position: Coordinate, options?: { readonly sequenceId?: number; readonly stumble?: true }) => void;
   /**
+   * Drain `points` prayer points at once, to no less than 0 (ignored under Infinite Prayer). Emptying
+   * them switches every prayer off, as running out does.
+   */
+  drainPlayerPrayer: (points: number) => void;
+  /**
    * The encounter's run state has changed its `getEngineRules()` (a modifier took effect): the engine
    * re-reads them, applying a changed `playerMaxHpReduction` from base max HP without healing.
    */
@@ -442,6 +462,11 @@ export interface EncounterContext {
    * next tick, whichever band calls it, so the current tick's step is held either way.
    */
   releasePlayerMovementBind: () => void;
+  /**
+   * Use up the item in inventory slot `slotIndex` by turning it into `withId` (a watering can's next
+   * dose down, an emptied vial), as a consumable's `replace` policy does. An empty slot is left as it is.
+   */
+  replacePlayerInventoryItem: (slotIndex: number, withId: number) => void;
 }
 
 /**
@@ -597,6 +622,13 @@ export interface EnvironmentalDamage {
    * is not a registered, living NPC, nothing is reflected.
    */
   recoilTargetId?: ActorId;
+  /**
+   * The player's HP when this hit was calculated, for a hit committed on an earlier tick than it lands:
+   * the damage, after protection-prayer mitigation, is capped to it, so healing in between can survive
+   * it (tick eating, docs/architecture/tick-eating.md). Absent, environmental damage is uncapped. Set it
+   * only where the hazard is known or decided to commit its damage early (Olm's portal).
+   */
+  hpAtCalculation?: number;
 }
 
 export interface EncounterTickResult {
@@ -957,7 +989,15 @@ export interface Encounter {
    * that a replay reproduces the click exactly.
    */
   acceptsInput?(input: EncounterInput, ctx: EncounterEngineContext): boolean;
-  /** Resolve a claimed non-combat interaction once the player is adjacent to its NPC. */
+  /**
+   * How near the player must be to a claimed NPC interaction's target, asked each tick the
+   * interaction is pending: the player stands still while in reach and otherwise walks toward the
+   * NPC. Absent, or `undefined` for a target, is cardinal contact ({@link DEFAULT_NPC_INTERACTION_REACH}).
+   * Whatever the reach, the player faces the NPC while the interaction is pending and on the tick it
+   * resolves, as while attacking it (`SimulationEngine`).
+   */
+  getNpcInteractionReach?(targetId: ActorId, ctx: EncounterEngineContext): NpcInteractionReach | undefined;
+  /** Resolve a claimed non-combat interaction once the player is in its reach ({@link getNpcInteractionReach}). */
   onNpcInteraction?(input: EncounterNpcInteraction, ctx: EncounterContext): void;
   /**
    * The scenery objects the player can use in this encounter. Static for the encounter's life: the
