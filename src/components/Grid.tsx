@@ -157,9 +157,11 @@ import {
   type Ray3D,
   rayFindInteractiveLoc,
   rayFindInteractiveLocWithCoord,
+  rayFindLocInteraction,
   rayHitsNpc,
   useContextMenu,
   type ViewportEntityContext,
+  type ViewportGroundZ,
 } from './ContextMenu';
 import {
   type GroundItemMenuContext,
@@ -173,7 +175,7 @@ import { chromeZoomStyle, useZoomTransition } from './chromeZoom';
 import { DETAILED_DPS_SEED_HEIGHT, DetailedDpsOverlay } from './DetailedDpsOverlay';
 import { EncounterInterfaceOverlaySlot, encounterInterfaceBlocksGameView } from './EncounterInterfaceOverlaySlot';
 import { GamePanel as GamePanelBase } from './GamePanel';
-import { getEncounterMapFootprint } from './gridEncounterMapSquare';
+import { getEncounterLocInteractions, getEncounterMapFootprint } from './gridEncounterMapSquare';
 import { HintBar } from './HintBar';
 import { InfoBoxOverlay, InfoBoxPanel } from './InfoBox';
 import { selectInfoboxes } from './InfoBox/selectInfoboxes';
@@ -191,6 +193,7 @@ import { TileMarkerColorPicker } from './TileMarkerColorPicker';
 import { TileMarkerLabelEditor } from './TileMarkerLabelEditor';
 import {
   buildGroundItemTooltip,
+  buildLocInteractionTooltip,
   buildLocTooltip,
   buildMenuEntryTooltip,
   buildNpcTooltip,
@@ -495,6 +498,8 @@ export interface GridProps {
   onDropItem?: (inventoryIndex: number) => void;
   /** Right-click "Take" on a pile in the viewport. */
   onTakeGroundItem?: (groundItemId: string) => void;
+  /** A click on one of the encounter's usable scenery objects, by its key. */
+  onLocInteraction?: (key: string) => void;
   onSwapInventorySlots?: (fromIndex: number, toIndex: number) => void;
   inventoryTags?: Record<string, string>;
   showInventoryTags?: boolean;
@@ -1144,6 +1149,10 @@ const ViewportEntityBridge: React.FC<{
       }
 
       if (!isLobby) {
+        const interaction = rayFindLocInteraction(ray, entityContext.locInteractions, entityContext.locGroundZ);
+        if (interaction) {
+          return hover(`loc-interaction:${interaction.key}`, buildLocInteractionTooltip(interaction), 'red', null);
+        }
         const { locs } = entityContext;
         if (locs && locs.length > 0) {
           const locType = rayFindInteractiveLoc(ray, locs);
@@ -1309,6 +1318,7 @@ export const Grid: React.FC<Partial<GridProps>> = (props) => {
     onUseItem,
     onDropItem,
     onTakeGroundItem,
+    onLocInteraction,
     onSwapInventorySlots,
     inventoryTags,
     showInventoryTags,
@@ -2430,6 +2440,15 @@ export const Grid: React.FC<Partial<GridProps>> = (props) => {
     [renderedLocs, hiddenLocIds],
   );
 
+  // The encounter's usable objects, and the ground they stand on: the arena's own level
+  // (`EncounterDescriptor.mapLevel`), so a click box sits on its object and not at level 0 beneath
+  // it. The heights are read at pick time: the terrain loads after this first renders.
+  const locInteractions = useMemo(() => getEncounterLocInteractions(encounterKind), [encounterKind]);
+  const locGroundZ = useCallback<ViewportGroundZ>(
+    (x, y) => -getTerrainHeightInterpolated(sceneBuilder.getTerrainHeights?.() ?? null, x, y) / 128,
+    [sceneBuilder],
+  );
+
   const entityContext = useMemo(
     (): ViewportEntityContext => ({
       // The no-ray footprint menu offers the same primary NPC as the coarse ray box, or none.
@@ -2439,6 +2458,9 @@ export const Grid: React.FC<Partial<GridProps>> = (props) => {
       npcId: fallbackPrimaryNpc?.npcTypeId,
       npcActorId: fallbackPrimaryNpc?.id,
       locs: interactionLocs,
+      locInteractions,
+      locGroundZ,
+      onLocInteraction,
       pickNpcs,
       attackTargetActorId: simulationState.attackTarget,
       pickGroundItems,
@@ -2449,6 +2471,9 @@ export const Grid: React.FC<Partial<GridProps>> = (props) => {
       fallbackPrimaryNpc,
       npcTypeLoader,
       interactionLocs,
+      locInteractions,
+      locGroundZ,
+      onLocInteraction,
       pickNpcs,
       simulationState.attackTarget,
       pickGroundItems,
@@ -2550,6 +2575,15 @@ export const Grid: React.FC<Partial<GridProps>> = (props) => {
           onTakeGroundItem(groundItemHit.groundItemId);
           return true;
         }
+      }
+
+      // A usable object: the click is the interaction itself (a red X), never a walk to its tile.
+      const interaction = entityContext.onLocInteraction
+        ? rayFindLocInteraction(ray, entityContext.locInteractions, entityContext.locGroundZ)
+        : null;
+      if (interaction) {
+        entityContext.onLocInteraction?.(interaction.key);
+        return true;
       }
 
       if (entityContext.locs && entityContext.locs.length > 0) {
@@ -3262,6 +3296,7 @@ export const Grid: React.FC<Partial<GridProps>> = (props) => {
                         minimapNpcDotUrl={minimapNpcDotUrl}
                         mapSquare={mapFootprint?.origin}
                         arenaBlock={arenaBlock}
+                        mapLevel={encounterRenderConfig?.arenaLevel}
                         speedMultiplier={speedMultiplier}
                         arenaBounds={getArenaBounds()}
                         hasSpecialAttack={weaponHasSimulatedSpecialAttack(playerEquipment?.weapon, enumTypeLoader)}
