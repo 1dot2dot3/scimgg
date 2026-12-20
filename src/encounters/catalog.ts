@@ -143,6 +143,8 @@ export const ENCOUNTER_CATALOG: readonly EncounterCatalogEntry[] = [
     // Version 1 plays back only.
     replayVersion: 2,
   },
+  // 1: First released version.
+  { kind: 'verzik', variantKinds: [], slug: 'verzik', registered: true, unlisted: true, replayVersion: 1 },
 ];
 
 const ENTRY_BY_KIND: ReadonlyMap<string, EncounterCatalogEntry> = new Map(

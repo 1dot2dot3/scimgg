@@ -286,6 +286,7 @@ interface RenderViewport3DProps {
   entityHider?: EntityHiderOptions | null;
   /** TzHaar HP Tracker plugin's options; null while it is off. */
   tzhaarHpTracker?: TzhaarHpTrackerOptions | null;
+  overheadTextPlugins?: RenderContext['options']['overheadTextPlugins'];
   /** Inferno and Colosseum Additions plugins' options, each null while it is off; null for neither. */
   pillarAdditions?: PillarAdditionsPlugins | null;
   /** The loaded encounter's plugin's drawing edits; null for none. */
@@ -394,6 +395,7 @@ export const RenderViewport3D: React.FC<RenderViewport3DProps> = ({
   showNpcAttackTimerMetronome = false,
   entityHider = null,
   tzhaarHpTracker = null,
+  overheadTextPlugins,
   pillarAdditions = null,
   displayEdits = null,
   onContextMenu: onContextMenuProp,
@@ -550,6 +552,8 @@ export const RenderViewport3D: React.FC<RenderViewport3DProps> = ({
   const showNpcAttackTimerMetronomeRef = useRef(showNpcAttackTimerMetronome);
   const entityHiderRef = useRef(entityHider);
   const tzhaarHpTrackerRef = useRef(tzhaarHpTracker);
+  const overheadTextPluginsRef = useRef(overheadTextPlugins);
+  overheadTextPluginsRef.current = overheadTextPlugins;
   const pillarAdditionsRef = useRef(pillarAdditions);
   const displayEditsRef = useRef(displayEdits);
   const eventOverridesRef = useRef(eventOverrides);
@@ -2174,6 +2178,7 @@ export const RenderViewport3D: React.FC<RenderViewport3DProps> = ({
           showNpcAttackTimerMetronome: showNpcAttackTimerMetronomeRef.current,
           entityHider: entityHiderRef.current,
           tzhaarHpTracker: tzhaarHpTrackerRef.current,
+          overheadTextPlugins: overheadTextPluginsRef.current,
           pillarAdditions: pillarAdditionsRef.current,
           displayEdits: displayEditsRef.current,
           brightness: brightnessRef.current,

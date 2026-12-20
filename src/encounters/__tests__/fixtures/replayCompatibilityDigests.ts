@@ -526,4 +526,28 @@ export const REPLAY_COMPATIBILITY_DIGESTS: Readonly<Record<string, Readonly<Reco
     'engine=31,bandos=2': 'f2732667',
     'engine=32,bandos=2': 'f2732667',
   },
+  'verzik/phase-two-urn-impact': {
+    'engine=32,verzik=1': '206216aa',
+  },
+  'verzik/phase-two-center-stomp': {
+    'engine=32,verzik=1': '796d7b84',
+  },
+  'verzik/phase-two-entry': {
+    'engine=32,verzik=1': '635c074e',
+  },
+  'verzik/practice-enrage-after-bounce': {
+    'engine=32,verzik=1': '59d8f107',
+  },
+  'verzik/enrage': {
+    'engine=32,verzik=1': '25404d77',
+  },
+  'verzik/practice-p3-jump': {
+    'engine=32,verzik=1': '9019bfe9',
+  },
+  'verzik/practice-p3-from-full': {
+    'engine=32,verzik=1': '5bbaf685',
+  },
+  'verzik/webs': {
+    'engine=32,verzik=1': '0e24b55a',
+  },
 };

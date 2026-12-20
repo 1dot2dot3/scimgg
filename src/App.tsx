@@ -20,7 +20,7 @@ import { CreditsModal } from './components/Credits';
 import { DeathModal } from './components/DeathModal';
 import { EncounterPanel } from './components/EncounterPanel';
 import { EncounterPicker } from './components/EncounterPicker';
-import { EncounterTitleCard, resolveTitleParts } from './components/EncounterTitleCard';
+import { arrivalSubtitle, countdownEncounterName, EncounterTitleCard } from './components/EncounterTitleCard';
 import { FpsOverlay } from './components/FpsOverlay';
 import { Grid } from './components/Grid';
 import { GridProviders } from './components/GridProviders';
@@ -207,6 +207,7 @@ const POPOUT_DEFAULT_HEIGHT_PX = 720;
 const ignoreMarkerEdit = (): void => {};
 
 const RENDER_STATUS_OK: RenderStatus = { kind: 'ok' };
+const TOB_OVERHEAD_TEXT_PLUGINS = ['tobMistakes'] as const;
 
 // Like stepMarksDebug, render-only. "stack" presents an active prayer and attack cooldown in
 // the displayed frame so the real overhead plugins can be inspected without advancing a fight.
@@ -437,6 +438,7 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
     entityHider,
     tzhaarHpTrackerEnabled,
     tzhaarHpTracker,
+    tobMistakesEnabled,
     infernoAdditionsEnabled,
     infernoAdditions,
     colosseumAdditionsEnabled,
@@ -688,6 +690,12 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
   );
   const settledEncounterKind =
     sceneState.kind === 'encounter' ? sceneState.encounterKind : sceneState.kind === 'lobby' ? 'lobby' : null;
+  const overheadTextPlugins = encounterPluginOptions(
+    'tobMistakes',
+    settledEncounterKind,
+    tobMistakesEnabled,
+    TOB_OVERHEAD_TEXT_PLUGINS,
+  );
   const activeTzhaarHpTracker = encounterPluginOptions(
     'tzhaarHpTracker',
     settledEncounterKind,
@@ -1305,6 +1313,7 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
     fightStartCountdownActive,
     fightStartCountdownPhase,
     fightStartPresentation,
+    fightStartOpeningLabel,
     runAttempt,
     handleFightStartCountdownFinished,
     fastForwardTicks,
@@ -3320,17 +3329,19 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
                                   }
                                   layoutName={sceneState.kind === 'encounter' ? encounterDescriptor?.displayName : null}
                                   subtitle={
-                                    sceneState.kind === 'encounter'
+                                    sceneState.kind === 'encounter' && encounterDescriptor?.displayName
                                       ? (() => {
-                                          if (!encounterDescriptor?.displayName) return null;
-                                          const parts: string[] = [];
-                                          const variant = encounterDescriptor?.variants?.find(
+                                          const variant = encounterDescriptor.variants?.find(
                                             (v) => v.encounterKind === activeEncounterKind,
                                           );
-                                          if (variant && variant.encounterKind !== encounterDescriptor?.kind)
-                                            parts.push(variant.name);
-                                          if (tutorialMode) parts.push('Lesson setup');
-                                          return parts.length ? parts.join(' · ') : null;
+                                          return arrivalSubtitle({
+                                            variant:
+                                              variant && variant.encounterKind !== encounterDescriptor.kind
+                                                ? variant.name
+                                                : null,
+                                            opening: fightStartOpeningLabel,
+                                            lessonSetup: tutorialMode,
+                                          });
                                         })()
                                       : null
                                   }
@@ -3340,7 +3351,10 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
                                           ...fightStartCountdown,
                                           encounterName:
                                             fightStartPresentation === 'restart' && encounterDescriptor?.displayName
-                                              ? resolveTitleParts(encounterDescriptor.displayName, null).heroName
+                                              ? countdownEncounterName(
+                                                  encounterDescriptor.displayName,
+                                                  fightStartOpeningLabel,
+                                                )
                                               : null,
                                           onFinished: () => handleFightStartCountdownFinished(fightStartCountdown.key),
                                         }
@@ -3378,6 +3392,7 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
                             showNpcAttackTimerMetronome={npcAttackTimerMetronomeEnabled}
                             entityHider={entityHiderEnabled ? entityHider : null}
                             tzhaarHpTracker={activeTzhaarHpTracker}
+                            overheadTextPlugins={overheadTextPlugins ?? undefined}
                             pillarAdditions={pillarAdditions}
                             displayEdits={displayEdits}
                             customMenuSwapsEnabled={customMenuSwapsEnabled}
@@ -3760,6 +3775,8 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
               updateSetting('entityHider', { ...entityHider, [option]: !entityHider[option] })
             }
             tzhaarHpTrackerEnabled={tzhaarHpTrackerEnabled}
+            tobMistakesEnabled={tobMistakesEnabled}
+            onTobMistakesToggle={() => updateSetting('tobMistakesEnabled', !tobMistakesEnabled)}
             onTzhaarHpTrackerToggle={() => updateSetting('tzhaarHpTrackerEnabled', !tzhaarHpTrackerEnabled)}
             tzhaarHpTracker={tzhaarHpTracker}
             onTzhaarHpTrackerChange={(options) => updateSetting('tzhaarHpTracker', options)}
