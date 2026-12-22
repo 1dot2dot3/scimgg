@@ -247,6 +247,8 @@ interface PluginsPanelProps {
   onRemoveNpcHighlight: (npcTypeId: number, mode: NpcHighlightMode) => void;
   onRemoveAllNpcHighlightsForNpc: (npcTypeId: number) => void;
   onClearAllNpcHighlights: () => void;
+  animationSmoothingEnabled: boolean;
+  onAnimationSmoothingToggle: () => void;
   antiDragEnabled: boolean;
   onAntiDragToggle: () => void;
   dragOnShiftOnly: boolean;
@@ -1109,6 +1111,8 @@ const PluginsPanelContent: React.FC<PluginsPanelProps> = ({
   onRemoveNpcHighlight,
   onRemoveAllNpcHighlightsForNpc,
   onClearAllNpcHighlights,
+  animationSmoothingEnabled,
+  onAnimationSmoothingToggle,
   antiDragEnabled,
   onAntiDragToggle,
   dragOnShiftOnly,
@@ -1624,6 +1628,15 @@ const PluginsPanelContent: React.FC<PluginsPanelProps> = ({
             )}
 
             {encounterSectionName && <h3 className="plugins-group-label">General</h3>}
+            <PluginRow
+              label="Animation Smoothing"
+              pluginKey="animationSmoothing"
+              isOn={animationSmoothingEnabled}
+              onToggle={onAnimationSmoothingToggle}
+              expanded={expandedPlugins.animationSmoothing}
+              onToggleExpand={() => toggleExpand('animationSmoothing')}
+            />
+
             <PluginRow
               label="Anti Drag"
               pluginKey="antiDrag"

@@ -437,6 +437,7 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
     tileGridWidth,
     statusBarsEnabled,
     statusBarsShowValues,
+    animationSmoothingEnabled,
     entityHiderEnabled,
     entityHider,
     tzhaarHpTrackerEnabled,
@@ -3404,6 +3405,7 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
                             showAttackTimerMetronome={attackTimerMetronomeEnabled && attackTimerMetronomeShowBar}
                             attackCooldownTicks={attackCooldownTicks}
                             showNpcAttackTimerMetronome={npcAttackTimerMetronomeEnabled}
+                            animationSmoothing={animationSmoothingEnabled}
                             entityHider={entityHiderEnabled ? entityHider : null}
                             tzhaarHpTracker={activeTzhaarHpTracker}
                             overheadTextPlugins={overheadTextPlugins ?? undefined}
@@ -3685,6 +3687,8 @@ function AppShell({ devHarness }: { devHarness?: DevHarnessBoot } = {}) {
             onRemoveNpcHighlight={npcHighlightState.removeHighlight}
             onRemoveAllNpcHighlightsForNpc={npcHighlightState.removeAllForNpc}
             onClearAllNpcHighlights={npcHighlightState.clearAll}
+            animationSmoothingEnabled={animationSmoothingEnabled}
+            onAnimationSmoothingToggle={() => updateSetting('animationSmoothingEnabled', !animationSmoothingEnabled)}
             antiDragEnabled={antiDragState.enabled}
             onAntiDragToggle={antiDragState.toggleEnabled}
             dragOnShiftOnly={antiDragState.onShiftOnly}
