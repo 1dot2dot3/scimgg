@@ -196,6 +196,10 @@ const baseProps: React.ComponentProps<typeof PluginsPanel> = {
   onTickAudioMetronomeToggle: noop,
   tickAudioMetronomeTock: PERSISTED_SETTINGS_DEFAULTS.tickAudioMetronomeTock,
   onTickAudioMetronomeTockToggle: noop,
+  visualTicksEnabled: PERSISTED_SETTINGS_DEFAULTS.visualTicksEnabled,
+  onVisualTicksToggle: noop,
+  visualTicks: PERSISTED_SETTINGS_DEFAULTS.visualTicks,
+  onVisualTicksChange: noop,
   tickAudioMetronomeVolume: PERSISTED_SETTINGS_DEFAULTS.tickAudioMetronomeVolume,
   onTickAudioMetronomeVolumeChange: noop,
   tileGridEnabled: PERSISTED_SETTINGS_DEFAULTS.tileGridEnabled,
@@ -1677,6 +1681,26 @@ describe('PluginsPanel Zuk Set Timer', () => {
     expect(view.queryByRole('button', { name: 'Zuk Set Timer' })).toBeNull();
     expect(isCapturingKeybind()).toBe(false);
     expect(loadUnifiedKeybindStore().plugins.zukSetTimerAdvance).toBe('Z');
+  });
+});
+
+describe('PluginsPanel Visual Ticks', () => {
+  it('credits and links the RuneLite plugin it is based on', () => {
+    const { container } = render(<PluginsPanel {...baseProps} />);
+    const row = within(expandPluginRow(container, 'Visual Ticks'));
+    const link = row.getByRole('link', { name: "mcscoobe's Visual Ticks plugin" });
+    expect(link).toHaveAttribute('href', 'https://runelite.net/plugin-hub/show/visual-ticks');
+    expect(link.parentElement).toHaveTextContent("Based on mcscoobe's Visual Ticks plugin for RuneLite.");
+  });
+
+  it('shows the shortcut but does not record one during a replay, outside Inferno too', () => {
+    const { container } = render(<PluginsPanel {...baseProps} keybindingsReadOnly />);
+    const row = within(expandPluginRow(container, 'Visual Ticks'));
+    const field = row.getByRole('button', { name: 'Rebind Visual Ticks: Restart count' });
+    expect(field).toBeDisabled();
+    expect(row.getByText('Exit replay to edit bindings.')).toBeVisible();
+    fireEvent.click(field);
+    expect(isCapturingKeybind()).toBe(false);
   });
 });
 
